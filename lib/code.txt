@@ -1,0 +1,501 @@
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'dart:convert';
+import 'dart:async';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:fl_chart/fl_chart.dart';
+
+void main() => runApp(const MyApp());
+
+class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Yakıt Maliyet Hesaplayıcı',
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
+        useMaterial3: true,
+      ),
+      home: const VehicleSelectionPage(),
+      debugShowCheckedModeBanner: false,
+    );
+  }
+}
+
+class VehicleSelectionPage extends StatefulWidget {
+  const VehicleSelectionPage({super.key});
+  @override
+  State<VehicleSelectionPage> createState() => _VehicleSelectionPageState();
+}
+
+class _VehicleSelectionPageState extends State<VehicleSelectionPage> {
+  List<Map<String, String>> brandMap = [];
+  List<String> models = [];
+  List<String> years = [];
+
+  String? selectedBrandDisplay;
+  String? selectedBrandName;
+  String? selectedModel;
+  String? selectedYear;
+
+  final kmController = TextEditingController();
+  final litreController = TextEditingController();
+  final priceController = TextEditingController();
+  final brandSearchController = TextEditingController();
+  final modelSearchController = TextEditingController();
+
+  String selectedFuelType = 'Benzin';
+  final List<String> fuelTypes = ['Benzin', 'Dizel', 'LPG'];
+
+  String result = '';
+  List<String> history = [];
+
+  double kmBasinaTL = 0;
+  double litreFiyat = 0;
+  double litre100Km = 0;
+  double karbonEmisyon = 0;
+  double? trFuelPrice;
+  double? globalAvgFuelPrice;
+
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    fetchBrands();
+    fetchFuelPrices();
+    startAutoScroll();
+    generateYears();
+    loadHistory();
+  }
+
+  Future<void> fetchFuelPrices() async {
+    // Dummy implementation: you can replace this with actual API logic
+    setState(() {
+      trFuelPrice = 40.0; // Example value for Turkey fuel price
+      globalAvgFuelPrice = 30.0; // Example value for global average
+      litreFiyat = trFuelPrice ?? 0;
+    });
+  }
+
+  Future<void> fetchBrands() async {
+    try {
+      final response = await http.get(
+        Uri.parse(
+          'https://vpic.nhtsa.dot.gov/api/vehicles/getallmakes?format=json',
+        ),
+      );
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final List results = data['Results'];
+        setState(() {
+          brandMap =
+              results
+                  .map(
+                    (e) => {
+                      'display': e['Make_Name'].toString(),
+                      'name': e['Make_Name'].toString().toLowerCase(),
+                    },
+                  )
+                  .toList();
+        });
+      }
+    } catch (e) {
+      debugPrint('Brand fetch error: $e');
+    }
+  }
+
+  Future<void> fetchModels(String brand) async {
+    try {
+      final formattedBrand = Uri.encodeComponent(brand.toLowerCase());
+      final response = await http.get(
+        Uri.parse(
+          'https://vpic.nhtsa.dot.gov/api/vehicles/GetModelsForMake/$formattedBrand?format=json',
+        ),
+      );
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final List results = data['Results'];
+        setState(() {
+          models =
+              results.map((e) => e['Model_Name'].toString()).toSet().toList();
+        });
+      }
+    } catch (e) {
+      debugPrint('Model fetch error: $e');
+    }
+  }
+
+  void generateYears() {
+    final currentYear = DateTime.now().year;
+    for (int year = currentYear; year >= 1980; year--) {
+      years.add(year.toString());
+    }
+  }
+
+  void startAutoScroll() {
+    Timer.periodic(const Duration(milliseconds: 100), (timer) {
+      if (_scrollController.hasClients) {
+        double maxScroll = _scrollController.position.maxScrollExtent;
+        double currentScroll = _scrollController.offset;
+        double nextScroll = currentScroll + 1;
+        if (nextScroll >= maxScroll) {
+          _scrollController.jumpTo(0);
+        } else {
+          _scrollController.animateTo(
+            nextScroll,
+            duration: const Duration(milliseconds: 100),
+            curve: Curves.linear,
+          );
+        }
+      }
+    });
+  }
+
+  Future<void> loadHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      history = prefs.getStringList('history') ?? [];
+    });
+  }
+
+  Future<void> saveHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('history', history);
+  }
+
+  Future<void> clearHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('history');
+    setState(() => history.clear());
+  }
+
+  void calculate() {
+    double km = double.tryParse(kmController.text) ?? 0;
+    double litre = double.tryParse(litreController.text) ?? 0;
+    double litrePrice = double.tryParse(priceController.text) ?? 0;
+
+    if (km == 0 || litre == 0 || litrePrice == 0) {
+      setState(() => result = 'Lütfen tüm alanları eksiksiz ve doğru giriniz.');
+      return;
+    }
+
+    double totalPaid = litre * litrePrice;
+    double kmPerLitre = litre / km;
+    kmBasinaTL = litrePrice * kmPerLitre;
+    litre100Km = kmPerLitre * 100;
+
+    double emissionFactor = 2.31;
+    if (selectedFuelType == 'Dizel') emissionFactor = 2.68;
+    if (selectedFuelType == 'LPG') emissionFactor = 1.51;
+    karbonEmisyon = litre * emissionFactor;
+
+    result =
+        'Toplam Ödeme: ${totalPaid.toStringAsFixed(2)} TL\n'
+        '1 km başı maliyet: ${kmBasinaTL.toStringAsFixed(2)} TL\n'
+        '100 km\'de tüketim: ${litre100Km.toStringAsFixed(1)} L\n'
+        'Litre fiyatı: ${litrePrice.toStringAsFixed(2)} TL\n'
+        'Karbon emisyonu: ${karbonEmisyon.toStringAsFixed(2)} kg CO₂\n'
+        'Yakıt türü: $selectedFuelType\n'
+        'Model Yılı: ${selectedYear ?? "Bilinmiyor"}\n';
+
+    setState(() {
+      history.insert(0, result);
+    });
+
+    saveHistory();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final logoUrl = getBrandLogoUrl(selectedBrandDisplay);
+    final double maxChartY =
+        [
+          litreFiyat,
+          kmBasinaTL,
+          litre100Km,
+          karbonEmisyon > 0 ? karbonEmisyon / 10 : 0.1,
+        ].where((e) => e > 0).fold(1.0, (a, b) => a > b ? a : b) *
+        1.2;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Yakıt Maliyet Hesaplayıcı'),
+        centerTitle: true,
+        actions: [
+          IconButton(
+            onPressed: clearHistory,
+            icon: const Icon(Icons.delete),
+            tooltip: 'Geçmişi Temizle',
+          ),
+        ],
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (logoUrl != null)
+              Image.network(logoUrl, height: 60, fit: BoxFit.contain),
+            const SizedBox(height: 12),
+
+            buildAutocomplete<String>(
+              brandMap.map((e) => e['display']!).toList(),
+              'Marka Seçin...',
+              brandSearchController,
+              (String selection) {
+                final selected = brandMap.firstWhere(
+                  (e) => e['display'] == selection,
+                );
+                setState(() {
+                  selectedBrandDisplay = selected['display'];
+                  selectedBrandName = selected['name'];
+                  selectedModel = null;
+                  selectedYear = null;
+                  models.clear();
+                  fetchModels(selectedBrandName!);
+                });
+              },
+            ),
+            const SizedBox(height: 12),
+
+            buildAutocomplete<String>(
+              models,
+              'Model Seçin...',
+              modelSearchController,
+              (String selection) {
+                setState(() => selectedModel = selection);
+              },
+            ),
+            const SizedBox(height: 12),
+
+            buildAutocomplete<String>(
+              years,
+              'Model Yılı Seçin...',
+              TextEditingController(),
+              (String year) {
+                setState(() => selectedYear = year);
+              },
+            ),
+            const SizedBox(height: 12),
+
+            DropdownButtonFormField<String>(
+              value: selectedFuelType,
+              items:
+                  fuelTypes
+                      .map(
+                        (type) =>
+                            DropdownMenuItem(value: type, child: Text(type)),
+                      )
+                      .toList(),
+              onChanged: (value) => setState(() => selectedFuelType = value!),
+              decoration: InputDecoration(
+                labelText: 'Yakıt Türü',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            buildTextField('Gidilen KM', kmController),
+            const SizedBox(height: 12),
+            buildTextField('Alınan Yakıt (Litre)', litreController),
+            const SizedBox(height: 12),
+            buildTextField('Litre Fiyatı (TL)', priceController),
+            const SizedBox(height: 20),
+
+            ElevatedButton(
+              onPressed: calculate,
+              child: const Text(
+                'HESAPLA',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            if (result.isNotEmpty)
+              Text(result, style: const TextStyle(fontSize: 16)),
+
+            const SizedBox(height: 20),
+            if (result.isNotEmpty)
+              AspectRatio(
+                aspectRatio: 2.2,
+                child: BarChart(
+                  BarChartData(
+                    maxY: maxChartY,
+                    barGroups: [
+                      BarChartGroupData(
+                        x: 0,
+                        barRods: [
+                          BarChartRodData(
+                            toY: litreFiyat,
+                            color: Colors.blue,
+                            width: 14,
+                          ),
+                        ],
+                      ),
+                      BarChartGroupData(
+                        x: 1,
+                        barRods: [
+                          BarChartRodData(
+                            toY: kmBasinaTL,
+                            color: Colors.green,
+                            width: 14,
+                          ),
+                        ],
+                      ),
+                      BarChartGroupData(
+                        x: 2,
+                        barRods: [
+                          BarChartRodData(
+                            toY: litre100Km,
+                            color: Colors.orange,
+                            width: 14,
+                          ),
+                        ],
+                      ),
+                      BarChartGroupData(
+                        x: 3,
+                        barRods: [
+                          BarChartRodData(
+                            toY: karbonEmisyon / 10,
+                            color: Colors.red,
+                            width: 14,
+                          ),
+                        ],
+                      ),
+                    ],
+                    titlesData: FlTitlesData(
+                      bottomTitles: AxisTitles(
+                        sideTitles: SideTitles(
+                          showTitles: true,
+                          getTitlesWidget: (value, _) {
+                            switch (value.toInt()) {
+                              case 0:
+                                return const Text(
+                                  'Litre\nTL',
+                                  textAlign: TextAlign.center,
+                                );
+                              case 1:
+                                return const Text(
+                                  '1km\nTL',
+                                  textAlign: TextAlign.center,
+                                );
+                              case 2:
+                                return const Text(
+                                  '100km\nL',
+                                  textAlign: TextAlign.center,
+                                );
+                              case 3:
+                                return const Text(
+                                  'CO₂\n10kg',
+                                  textAlign: TextAlign.center,
+                                );
+                              default:
+                                return const Text('');
+                            }
+                          },
+                        ),
+                      ),
+                      leftTitles: AxisTitles(
+                        sideTitles: SideTitles(showTitles: true),
+                      ),
+                    ),
+                    borderData: FlBorderData(show: false),
+                  ),
+                ),
+              ),
+
+            const SizedBox(height: 30),
+            if (history.isNotEmpty)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '🕘 Geçmiş Hesaplamalar:',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 10),
+                  for (var item in history.take(5))
+                    Container(
+                      margin: const EdgeInsets.symmetric(vertical: 6),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.indigo.shade50,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(item, style: const TextStyle(fontSize: 14)),
+                    ),
+                ],
+              ),
+
+            const SizedBox(height: 40),
+            const Divider(),
+            const Center(
+              child: Text('© Ferhat K.', style: TextStyle(color: Colors.grey)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget buildAutocomplete<T extends Object>(
+    List<T> options,
+    String label,
+    TextEditingController controller,
+    void Function(T) onSelected,
+  ) {
+    return Autocomplete<T>(
+      optionsBuilder: (TextEditingValue textEditingValue) {
+        if (textEditingValue.text == '') return const Iterable.empty();
+        return options.where(
+          (T option) => option.toString().toLowerCase().contains(
+            textEditingValue.text.toLowerCase(),
+          ),
+        );
+      },
+      onSelected: onSelected,
+      fieldViewBuilder: (
+        context,
+        textEditingController,
+        focusNode,
+        onEditingComplete,
+      ) {
+        controller.text = textEditingController.text;
+        return TextField(
+          controller: textEditingController,
+          focusNode: focusNode,
+          onEditingComplete: onEditingComplete,
+          decoration: InputDecoration(
+            labelText: label,
+            border: const OutlineInputBorder(),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget buildTextField(String label, TextEditingController controller) {
+    return TextField(
+      controller: controller,
+      decoration: InputDecoration(
+        labelText: label,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 12,
+        ),
+      ),
+      keyboardType: TextInputType.number,
+    );
+  }
+
+  String? getBrandLogoUrl(String? brand) {
+    if (brand == null) return null;
+    final formatted = brand.toLowerCase().replaceAll(' ', '');
+    return 'https://logo.clearbit.com/$formatted.com';
+  }
+}
